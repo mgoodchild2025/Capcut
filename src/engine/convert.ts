@@ -9,12 +9,26 @@ import {
   Mp4OutputFormat,
   Output,
   QUALITY_HIGH,
+  QUALITY_MEDIUM,
+  StreamTarget,
   WebMOutputFormat,
+  type StreamTargetChunk,
 } from 'mediabunny';
+import { CONVERTED_DIR } from './blobs';
 
 /** Longest edge of a converted video. Plenty for editing and keeps conversion quick. */
 const MAX_EDGE = 1920;
 const WASM_MAX_EDGE = 1280;
+/**
+ * A whole game is far too big to hold in memory once converted (gigabytes at full HD): longer
+ * videos are converted at 720p, plenty for editing, and written straight to disk as they go.
+ */
+const LONG_SECONDS = 10 * 60;
+const LONG_EDGE = 1280;
+const DISK_ABOVE_BYTES = 200 * 1024 * 1024;
+/** ffmpeg (WebAssembly) holds its whole output in memory, so it only takes shorter videos. */
+const WASM_MAX_SECONDS = 15 * 60;
+
 
 export type ConvertProgress = (p: number | null, stage: string) => void;
 
@@ -33,8 +47,44 @@ export function playsH264(): boolean {
 export async function convertForPlayback(file: Blob, name: string, onProgress: ConvertProgress, signal: AbortSignal): Promise<Blob> {
   const fast = await convertWithWebCodecs(file, onProgress, signal);
   if (fast) return fast;
+  if ((await durationOf(file)) > WASM_MAX_SECONDS) throw new Error(`${name} is too long to convert in this browser.`);
   return convertWithFfmpeg(file, name, onProgress, signal);
 }
+
+async function durationOf(file: Blob): Promise<number> {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  try {
+    return await input.computeDuration();
+  } catch {
+    return 0;
+  } finally {
+    input.dispose();
+  }
+}
+
+/**
+ * A new file in the origin's private storage, written to as the conversion goes, so a long video
+ * never sits in memory. Null where the browser can't write files there.
+ */
+async function diskTarget(ext: string): Promise<{ target: StreamTarget; file: () => Promise<File> } | null> {
+  try {
+    const root = await navigator.storage?.getDirectory?.();
+    if (!root) return null;
+    const dir = await root.getDirectoryHandle(CONVERTED_DIR, { create: true });
+    const handle = await dir.getFileHandle(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`, { create: true });
+    if (typeof handle.createWritable !== 'function') return null;
+    const w = await handle.createWritable();
+    const writable = new WritableStream<StreamTargetChunk>({
+      write: (c) => w.write({ type: 'write', position: c.position, data: c.data }),
+      close: () => w.close(),
+      abort: () => w.abort(),
+    });
+    return { target: new StreamTarget(writable, { chunked: true }), file: () => handle.getFile() };
+  } catch {
+    return null;
+  }
+}
+
 
 async function convertWithWebCodecs(file: Blob, onProgress: ConvertProgress, signal: AbortSignal): Promise<Blob | null> {
   if (typeof VideoDecoder === 'undefined' || typeof VideoEncoder === 'undefined') return null;
@@ -45,22 +95,24 @@ async function convertWithWebCodecs(file: Blob, onProgress: ConvertProgress, sig
     const audioTrack = await input.getPrimaryAudioTrack().catch(() => null);
     const w = await track.getDisplayWidth();
     const h = await track.getDisplayHeight();
-    const k = Math.min(1, MAX_EDGE / Math.max(w, h));
+    const long = (await track.computeDuration().catch(() => 0)) > LONG_SECONDS;
+    const k = Math.min(1, (long ? LONG_EDGE : MAX_EDGE) / Math.max(w, h));
     const width = Math.round((w * k) / 2) * 2;
     const height = Math.round((h * k) / 2) * 2;
 
     const mp4 = playsH264();
-    const format = mp4 ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat();
+    const disk = long || file.size > DISK_ABOVE_BYTES ? await diskTarget(mp4 ? 'mp4' : 'webm') : null;
+    const format = mp4 ? new Mp4OutputFormat({ fastStart: disk ? false : 'in-memory' }) : new WebMOutputFormat();
     const videoCodec = await getFirstEncodableVideoCodec(mp4 ? ['avc'] : ['vp9', 'vp8'], { width, height });
     if (!videoCodec) return null;
     const audioCodec = audioTrack ? await getFirstEncodableAudioCodec(mp4 ? ['aac'] : ['opus']) : null;
 
-    const output = new Output({ format, target: new BufferTarget() });
+    const output = new Output({ format, target: disk?.target ?? new BufferTarget() });
     const conversion = await Conversion.init({
       input,
       output,
       tracks: 'primary',
-      video: { codec: videoCodec, width, height, fit: 'fill', allowRotationMetadata: false, bitrate: QUALITY_HIGH, forceTranscode: true },
+      video: { codec: videoCodec, width, height, fit: 'fill', allowRotationMetadata: false, bitrate: long ? QUALITY_MEDIUM : QUALITY_HIGH, forceTranscode: true },
       audio: audioCodec ? { codec: audioCodec } : { discard: true },
     });
     if (!conversion.isValid) return null;
@@ -76,6 +128,7 @@ async function convertWithWebCodecs(file: Blob, onProgress: ConvertProgress, sig
     } finally {
       signal.removeEventListener('abort', stop);
     }
+    if (disk) return disk.file();
     const buffer = (output.target as BufferTarget).buffer;
     return buffer ? new Blob([buffer], { type: mp4 ? 'video/mp4' : 'video/webm' }) : null;
   } finally {

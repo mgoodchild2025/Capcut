@@ -1,6 +1,7 @@
 import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
 import type { Asset } from '../model/types';
 import { trackPoint, type Anchor, type FollowPoint, type TrackFrame } from './trackCore';
+import { blobAt } from '../engine/blobs';
 
 const WIDTH = 256;
 const RATE = 10; // frames per second
@@ -10,7 +11,7 @@ const RATE = 10; // frames per second
  * On-device, no download: small colour frames and template matching, a second or two per play.
  */
 export async function trackPlayer(asset: Asset, from: number, to: number, at: Anchor | Anchor[], signal?: AbortSignal): Promise<FollowPoint[]> {
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryVideoTrack();
@@ -38,7 +39,7 @@ export async function trackPlayer(asset: Asset, from: number, to: number, at: An
 
 /** Small colour frames of a video at the given source times (for finding a player again across plays). */
 export async function framesAt(asset: Asset, times: number[], signal?: AbortSignal): Promise<{ w: number; h: number; frames: TrackFrame[] }> {
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryVideoTrack();

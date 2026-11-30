@@ -2,6 +2,7 @@ import { decodeAudio } from '../engine/audioDecode';
 import { getMainTrack, MIN_CLIP, trackClips } from '../model/ops';
 import { durationForSpan } from '../model/timing';
 import type { Asset, Project } from '../model/types';
+import { blobAt } from '../engine/blobs';
 
 /**
  * Onset strength envelope from mono samples: positive spectral-energy change per hop, using a
@@ -92,7 +93,7 @@ export function detectBeats(samples: Float32Array, sampleRate: number): { bpm: n
 
 /** Decodes an asset's audio and finds its beats. */
 export async function analyzeBeats(asset: Asset): Promise<{ bpm: number; beats: number[] }> {
-  const audio = await decodeAudio(await (await fetch(asset.url)).blob(), { sampleRate: 22050, mono: true });
+  const audio = await decodeAudio(await blobAt(asset.url), { sampleRate: 22050, mono: true });
   if (!audio) throw new Error(`${asset.name} has no audio.`);
   return detectBeats(audio.channels[0], audio.sampleRate);
 }

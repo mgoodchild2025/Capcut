@@ -33,6 +33,7 @@ import type { Asset, Clip, KeyProp, Project, Spotlight, TextStyle, TransitionKin
 import { pointOf as pointOfTag } from './stats/matchStats';
 import { uid as newId } from './utils';
 import { addAsset, commit, edit, openProject, patchAsset, select, selectedClip, toast, untilPaused, useEditor } from './store';
+import { blobAt, forgetBlob } from './engine/blobs';
 
 const get = useEditor.getState;
 
@@ -110,7 +111,10 @@ export function removeAsset(id: string) {
   }
   const { [id]: gone, ...rest } = get().assets;
   useEditor.setState({ assets: rest });
-  if (gone) URL.revokeObjectURL(gone.url);
+  if (gone) {
+    URL.revokeObjectURL(gone.url);
+    forgetBlob(gone.url);
+  }
   void deleteAssetRecord(id);
 }
 
@@ -313,7 +317,10 @@ export async function openProjectFile(file: File): Promise<boolean> {
 }
 
 function revokeAll() {
-  for (const a of Object.values(get().assets)) URL.revokeObjectURL(a.url);
+  for (const a of Object.values(get().assets)) {
+    URL.revokeObjectURL(a.url);
+    forgetBlob(a.url);
+  }
 }
 
 export async function goHome() {
@@ -564,7 +571,7 @@ export async function removeBackgroundSelected() {
   const asset = get().assets[sel.assetId];
   await runTask('Removing background', async (report) => {
     const { removeBackground } = await import('./ai/cutout');
-    const src = await (await fetch(asset.url)).blob();
+    const src = await blobAt(asset.url);
     const png = await removeBackground(src, (l, t) => report(t ? (l / t) * 0.9 : null));
     const cut = await importBlob(png, `${baseName(asset.name)} cutout.png`);
     if (!cut) return;
@@ -1087,7 +1094,7 @@ export async function buildReelFromWizard(w: WizardResult): Promise<boolean> {
       try {
         const { removeBackground } = await import('./ai/cutout');
         const src = assetOf(m.assetId)!;
-        const png = await removeBackground(await (await fetch(src.url)).blob());
+        const png = await removeBackground(await blobAt(src.url));
         const cut = await importBlob(png, `${baseName(src.name)} cutout.png`);
         if (cut) replaced.set(m.assetId, cut.id);
       } catch (e) {
@@ -1113,7 +1120,7 @@ export async function buildReelFromWizard(w: WizardResult): Promise<boolean> {
       for (const id of stills) {
         const a = assetOf(id)!;
         try {
-          const res = await depthFor(await (await fetch(a.url)).blob());
+          const res = await depthFor(await blobAt(a.url));
           guessed ||= res.guessed;
           const map = await importBlob(res.png, `${baseName(a.name)} depth.png`);
           if (map) {

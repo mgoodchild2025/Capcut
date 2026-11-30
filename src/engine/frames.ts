@@ -13,9 +13,10 @@ import {
 } from 'mediabunny';
 import type { Asset } from '../model/types';
 import { decodeAudio, toAudioBuffer } from './audioDecode';
+import { blobAt } from './blobs';
 
 async function openVideo(asset: Asset) {
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   const track = await input.getPrimaryVideoTrack();
   if (!track || !(await track.canDecode())) {

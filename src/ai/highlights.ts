@@ -1,8 +1,9 @@
 import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
-import { decodeAudio } from '../engine/audioDecode';
+import { streamAudio } from '../engine/audioDecode';
 import type { Asset, MatchData } from '../model/types';
 import { uid } from '../utils';
 import { audioFeatures, findHighlights, findRallies, frameDiff, type Features, type Highlight } from './highlightCore';
+import { blobAt } from '../engine/blobs';
 
 export interface FoundHighlight extends Highlight {
   assetId: string;
@@ -13,12 +14,22 @@ const MOTION_HOP = 0.2;
 const MOTION_W = 64;
 const MOTION_H = 36;
 
+/** Seconds of audio analysed at a time: a whole game's audio never sits in memory. */
+const AUDIO_CHUNK = 60;
+
 async function audioPart(asset: Asset, signal: AbortSignal): Promise<Pick<Features, 'audioHop' | 'loudness' | 'whistle'>> {
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   try {
-    const audio = await decodeAudio(blob, { sampleRate: 16000, mono: true, signal });
-    if (!audio) throw new Error('no audio');
-    return audioFeatures(audio.channels[0], audio.sampleRate);
+    const loudness: Float32Array[] = [];
+    const whistle: Float32Array[] = [];
+    // A minute is a whole number of 50 ms frames, so the pieces join up exactly.
+    const ok = await streamAudio(blob, { sampleRate: 16000, chunk: AUDIO_CHUNK, signal }, (samples, _start, rate) => {
+      const f = audioFeatures(samples, rate);
+      loudness.push(f.loudness);
+      whistle.push(f.whistle);
+    });
+    if (ok !== true) throw new Error('no audio');
+    return { audioHop: 0.05, loudness: concat(loudness), whistle: concat(whistle) };
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     // Silent footage: motion alone still finds the action.
@@ -27,12 +38,22 @@ async function audioPart(asset: Asset, signal: AbortSignal): Promise<Pick<Featur
   }
 }
 
+function concat(parts: Float32Array[]): Float32Array {
+  const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 /** Audio and motion features of a whole video. Progress runs 0..1 (`span` of the caller's bar). */
 async function footageFeatures(asset: Asset, signal: AbortSignal, onProgress: (p: number) => void, hop: number): Promise<{ features: Features; input: Input; track: Awaited<ReturnType<Input['getPrimaryVideoTrack']>> & object; first: number }> {
   onProgress(0.02);
   const audio = await audioPart(asset, signal);
   onProgress(0.15);
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryVideoTrack();

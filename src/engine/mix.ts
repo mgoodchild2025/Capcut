@@ -2,6 +2,7 @@ import { projectDuration } from '../model/ops';
 import type { Asset, Project } from '../model/types';
 import { decodeAudio, toAudioBuffer } from './audioDecode';
 import { AUTOMATION_RATE, planAudio } from './exportPlan';
+import { blobAt } from './blobs';
 
 /** Renders the whole audio mix offline, much faster than real time. Returns null when nothing is audible. */
 export async function mixAudio(
@@ -28,7 +29,7 @@ export async function mixAudio(
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     if (!decoded.has(cue.assetId)) {
       const [start, end] = ranges.get(cue.assetId)!;
-      const blob = await (await fetch(assets[cue.assetId].url)).blob();
+      const blob = await blobAt(assets[cue.assetId].url);
       const audio = await decodeAudio(blob, { start, end, signal });
       decoded.set(cue.assetId, audio ? { buffer: toAudioBuffer(audio), start: audio.start } : null);
     }

@@ -147,3 +147,97 @@ export function toAudioBuffer(d: DecodedAudio): AudioBuffer {
   d.channels.forEach((ch, c) => buf.copyToChannel(ch as Float32Array<ArrayBuffer>, c));
   return buf;
 }
+
+/**
+ * Decodes a file's audio as mono at `sampleRate` and hands it over in blocks of `chunk` seconds,
+ * so a long game never sits in memory whole (an hour at 16 kHz would be 230 MB): `onChunk` gets
+ * each block, the source time it starts at, and the rate. Small files are decoded in one go;
+ * large ones are streamed, and are skipped (false) where their audio can't be streamed, rather
+ * than read whole. Returns null when there's no audio.
+ */
+export async function streamAudio(
+  blob: Blob,
+  opts: { sampleRate: number; chunk: number; signal?: AbortSignal; forceStreaming?: boolean },
+  onChunk: (samples: Float32Array, start: number, sampleRate: number) => void,
+): Promise<boolean | null> {
+  if (blob.size <= STREAM_ABOVE && !opts.forceStreaming) {
+    const all = await decodeWhole(blob, { sampleRate: opts.sampleRate, mono: true, signal: opts.signal });
+    if (!all) return null;
+    const per = Math.max(1, Math.round(opts.chunk * all.sampleRate));
+    const data = all.channels[0];
+    for (let i = 0; i < data.length; i += per) onChunk(data.subarray(i, Math.min(data.length, i + per)), i / all.sampleRate, all.sampleRate);
+    return true;
+  }
+  if (typeof AudioDecoder === 'undefined') return false;
+  const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+  try {
+    let track;
+    try {
+      track = await input.getPrimaryAudioTrack();
+    } catch {
+      return false;
+    }
+    if (!track) return null;
+    if (!(await track.canDecode())) return false;
+    const first = await track.getFirstTimestamp();
+    const duration = (await track.computeDuration()) - first;
+    if (!(duration > 0)) return null;
+    const rate = Math.min(track.sampleRate, opts.sampleRate);
+    const per = Math.max(1, Math.round(opts.chunk * rate));
+    const total = Math.ceil(duration * rate);
+    let index = 0; // block being filled
+    let block = new Float32Array(Math.min(per, total));
+    const emit = () => {
+      onChunk(block, (index * per) / rate, rate);
+      index++;
+      block = new Float32Array(Math.max(0, Math.min(per, total - index * per)));
+    };
+    let sum = 0;
+    let count = 0;
+    let at = -1; // output sample being accumulated
+    const flush = () => {
+      if (at >= 0 && at < total && count) {
+        while (Math.floor(at / per) > index) emit();
+        block[at - index * per] = sum / count;
+      }
+      sum = 0;
+      count = 0;
+    };
+    let plane = new Float32Array(0);
+    const sink = new AudioSampleSink(track);
+    for await (const sample of sink.samples(first, first + duration)) {
+      try {
+        if (opts.signal?.aborted) throw aborted();
+        const n = sample.numberOfFrames;
+        const inCh = sample.numberOfChannels;
+        if (plane.length < n * inCh) plane = new Float32Array(n * inCh);
+        for (let c = 0; c < inCh; c++) sample.copyTo(plane.subarray(c * n, (c + 1) * n), { planeIndex: c, format: 'f32-planar' });
+        const base = (sample.timestamp - first) * rate;
+        const step = rate / sample.sampleRate;
+        for (let i = 0; i < n; i++) {
+          const j = Math.floor(base + i * step + 1e-4);
+          if (j !== at) {
+            flush();
+            at = j;
+          }
+          if (j < 0 || j >= total) continue;
+          let v = 0;
+          for (let c = 0; c < inCh; c++) v += plane[c * n + i];
+          sum += v / inCh;
+          count++;
+        }
+      } finally {
+        sample.close();
+      }
+    }
+    flush();
+    while (index * per < total) emit();
+    return true;
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    console.warn('Streaming audio failed', e);
+    return false;
+  } finally {
+    input.dispose();
+  }
+}

@@ -1,4 +1,5 @@
 import type { Asset, Project } from '../model/types';
+import { keepBlob } from './blobs';
 
 const DB_NAME = 'clipforge';
 const DB_VERSION = 1;
@@ -127,7 +128,7 @@ export async function loadDraft(id: string): Promise<{ project: Project; assets:
   for (const r of records) {
     const blob = await request(tx.objectStore('blobs').get(blobKey(r)) as IDBRequest<Blob | undefined>);
     if (!blob) continue;
-    assets[r.id] = { ...r.meta, url: URL.createObjectURL(blob) };
+    assets[r.id] = { ...r.meta, url: keepBlob(URL.createObjectURL(blob), blob) };
   }
   return { project: rec.project, assets };
 }

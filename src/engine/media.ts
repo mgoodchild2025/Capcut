@@ -1,7 +1,8 @@
 import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
 import type { Asset, AssetKind } from '../model/types';
-import { decodeAudio } from './audioDecode';
+import { streamAudio } from './audioDecode';
 import { uid } from '../utils';
+import { blobAt, forgetBlob, keepBlob } from './blobs';
 
 /** Waveform peaks per second of source audio. */
 export const WAVEFORM_RATE = 40;
@@ -161,7 +162,7 @@ export async function importFile(file: Blob & { name?: string }, id = uid('a_'),
   const kind = kindOf(file as File);
   if (!kind) throw new Error(`Unsupported file type: ${name}`);
   let blob: Blob = file;
-  let url = URL.createObjectURL(file);
+  let url = keepBlob(URL.createObjectURL(file), file);
   const base = { id, name, kind, size: file.size, hasAudio: kind !== 'image' };
 
   if (kind === 'image') {
@@ -192,12 +193,14 @@ export async function importFile(file: Blob & { name?: string }, id = uid('a_'),
   let v = await openVideo(url);
   if (!v) {
     URL.revokeObjectURL(url);
+    forgetBlob(url);
     if (!opts.convert) throw new UnplayableVideoError(name);
     blob = await opts.convert(file, name);
-    url = URL.createObjectURL(blob);
+    url = keepBlob(URL.createObjectURL(blob), blob);
     v = await openVideo(url);
     if (!v) {
       URL.revokeObjectURL(url);
+      forgetBlob(url);
       throw new UnplayableVideoError(name);
     }
   }
@@ -228,7 +231,7 @@ export async function buildFilmstrip(asset: Asset, gate: () => Promise<void> = a
   const count = Math.max(1, Math.min(MAX_FILMSTRIP_FRAMES, Math.ceil(asset.duration)));
   const times = Array.from({ length: count }, (_, i) => Math.max(0, Math.min(asset.duration - 0.05, ((i + 0.5) / count) * asset.duration)));
 
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   const d = await openDecoder(blob, FILMSTRIP_HEIGHT);
   if (d) {
     try {
@@ -268,22 +271,23 @@ export async function buildFilmstrip(asset: Asset, gate: () => Promise<void> = a
 
 /** Decode the audio track and reduce it to peaks. Returns null when there is no audio. */
 export async function buildWaveform(blob: Blob): Promise<number[] | null> {
-  const audio = await decodeAudio(blob, { sampleRate: 8000, mono: true, maxFallbackBytes: 300 * 1024 * 1024 }).catch(() => null);
-  if (!audio) return null;
-  const data = audio.channels[0];
-  const bucket = Math.max(1, Math.floor(audio.sampleRate / WAVEFORM_RATE));
   const peaks: number[] = [];
   let max = 0;
-  for (let i = 0; i < data.length; i += bucket) {
-    let peak = 0;
-    const end = Math.min(data.length, i + bucket);
-    for (let j = i; j < end; j++) {
-      const v = Math.abs(data[j]);
-      if (v > peak) peak = v;
+  // A minute at a time (a whole number of buckets), so a long game's audio never sits in memory.
+  const ok = await streamAudio(blob, { sampleRate: 8000, chunk: 60 }, (data, _start, rate) => {
+    const bucket = Math.max(1, Math.floor(rate / WAVEFORM_RATE));
+    for (let i = 0; i < data.length; i += bucket) {
+      let peak = 0;
+      const end = Math.min(data.length, i + bucket);
+      for (let j = i; j < end; j++) {
+        const v = Math.abs(data[j]);
+        if (v > peak) peak = v;
+      }
+      peaks.push(peak);
+      if (peak > max) max = peak;
     }
-    peaks.push(peak);
-    if (peak > max) max = peak;
-  }
+  }).catch(() => null);
+  if (ok !== true) return null;
   if (max < 1e-4) return [];
   return peaks.map((p) => Math.round((p / max) * 100) / 100);
 }

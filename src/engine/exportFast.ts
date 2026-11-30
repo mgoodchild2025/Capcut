@@ -18,6 +18,7 @@ import { fastExportAvailable, frameCount, planVideoFrames, videoLayers } from '.
 import { ensureLivePhoto } from './livePhoto';
 import { mixAudio } from './mix';
 import { renderFrame, type Source } from './render';
+import { blobAt } from './blobs';
 
 export interface FastExportOptions {
   /** Output size of the shorter side, e.g. 1080. */
@@ -49,7 +50,7 @@ function checkAbort(signal: AbortSignal) {
 }
 
 async function blobOf(asset: Asset): Promise<Blob> {
-  return (await fetch(asset.url)).blob();
+  return blobAt(asset.url);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { ALL_FORMATS, BlobSource, CanvasSink, Input } from 'mediabunny';
 import type { Asset } from '../model/types';
 import { actionPath, columnMotion, type MotionSample, type PathPoint } from './reframeCore';
+import { blobAt } from '../engine/blobs';
 
 const COLS = 96;
 const RATE = 8; // samples per second
@@ -10,7 +11,7 @@ const RATE = 8; // samples per second
  * the picture changes on tiny greyscale frames. On-device, no download, a few seconds per clip.
  */
 export async function trackAction(asset: Asset, from: number, to: number, signal?: AbortSignal): Promise<PathPoint[]> {
-  const blob = await (await fetch(asset.url)).blob();
+  const blob = await blobAt(asset.url);
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryVideoTrack();
